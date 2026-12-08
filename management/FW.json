@@ -1,0 +1,63 @@
+{
+    "spec": {
+        "_category": "processing",
+        "_priority": 2,
+        "_tasks": [
+            {
+                "software": "gaussian",
+                "identifier": "06YBVA",
+                "smiles": null,
+                "public": true,
+                "data_store": "d3tales_direct",
+                "check_if_already_run": false,
+                "gaussian_file_name": "gaussian",
+                "restricted": true,
+                "wtune": true,
+                "run_nto": false,
+                "origin_group": "Risko",
+                "hf_mol_opt": false,
+                "_fw_name": "{{d3tales_api.Workflows.Initialize.MoleculeInit}}"
+            }
+        ]
+    },
+    "fw_id": 12,
+    "created_on": "2026-12-08T16:19:48.240376+00:00",
+    "updated_on": "2026-12-08T17:12:31.702378+00:00",
+    "launches": [
+        {
+            "fworker": {
+                "name": "test",
+                "category": [
+                    "processing"
+                ],
+                "query": "{}",
+                "env": {
+                    "path": "/mnt/e/research/D3TaLES/database/test_gaus",
+                    "g16_cmd": "g16",
+                    "processing_vm_key": "/home/rebekah/.ssh/processing_vm_key.pem",
+                    "runfile_log": "/mnt/e/research/D3TaLES/database/test_gaus/runfile_log.txt",
+                    "storage_key": "/home/rebekah/.ssh/storage_key.pem",
+                    "storage_base_loc": "/home/ubuntu/storage_files/",
+                    "local_output_dir": "/mnt/e/research/D3TaLES/database/test_gaus"
+                }
+            },
+            "fw_id": 12,
+            "launch_dir": "/mnt/e/research/D3TaLES/database/d3tales_fw/management",
+            "host": "CAER-DGHBK93",
+            "ip": "127.0.1.1",
+            "trackers": [],
+            "action": null,
+            "state": "RUNNING",
+            "state_history": [
+                {
+                    "state": "RUNNING",
+                    "created_on": "2026-12-08T17:12:31.699348+00:00",
+                    "updated_on": "2026-12-08T17:12:31.699352+00:00"
+                }
+            ],
+            "launch_id": 2
+        }
+    ],
+    "state": "RUNNING",
+    "name": "initial_molecule_data"
+}

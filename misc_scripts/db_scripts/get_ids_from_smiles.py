@@ -32,7 +32,7 @@ if __name__ == "__main__":
         for i in args.ids_list.split(','):
             query = FrontDB().make_query({"_id": i}, {"mol_info.smiles": 1})
             return_dict[i] = query.mol_info[0].get("smiles")
-        with open("structure_data/ids_smiles.json", 'w') as f:
+        with open("data/ids_smiles.json", 'w') as f:
             json.dump(return_dict, f, indent=2)
 
 

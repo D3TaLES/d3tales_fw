@@ -1,98 +1,214 @@
 import argparse
+import json
 from pathlib import Path
+
 from fireworks import LaunchPad
-from d3tales_api.Workflows.wf_writer import molDisc_wf
-from d3tales_api.Workflows.wf_writer import *
 from d3tales_api.Workflows.ParamSet import GausParamSet
+from d3tales_api.Workflows.wf_writer import d3tales_wf, solv_energies_wf, omega_tune_wf
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
-def populate_lpad(
-        filename=None,
-        file_of_ids=False,  # norm: False
-        ids_list=None,  # norm: None (must be None for json to be read)
-        smiles_list=None,  # norm: None  (must be None for json to be read)
-        required_name_string='',  # norm: ''
+def _read_ids(filename):
+    """Read IDs from a JSON list/object or a comma/newline-delimited text file."""
+    path = Path(filename)
+    if not path.is_file():
+        raise FileNotFoundError("Identifier file not found: {}".format(path))
 
-        workflow_function=d3tales_wf,
-        priority=4,
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        return []
 
-        public=False,
-        default_origin='Zinc',
-        submit=True,  # norm: True
-        check_if_already_run=True,  # norm: True
-        solvent='acetonitrile',  # norm: acetonitrile  ( DiMethylSulfoxide )
-        param_tag='gaus_',  # norm: gaus_  ( huckaba_ dihedral_ gaus_singlets_)
-        hf_mol_opt=False,  # norm: False
-        restricted=True,  # norm: True
-        use_iop=True,  # norm: True
-        wtune=True,  # norm: True
-        run_nto=False,  # norm: False
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return [value.strip() for value in text.replace(",", "\n").splitlines() if value.strip()]
 
-        email=None,  # "rdu230@uky.edu"
-        username=None,  # "Rebekah Duke"
-        wf_tag=""  # ""
+    if isinstance(data, list):
+        ids = data
+    elif isinstance(data, dict):
+        ids = data.get("ids")
+        if ids is None:
+            ids = [value for key, value in data.items() if key != "origin"]
+    else:
+        raise ValueError("Identifier file must contain a JSON list/object or plain text IDs.")
+
+    if not isinstance(ids, list) or not all(isinstance(value, str) and value for value in ids):
+        raise ValueError("Identifier file must contain a list of non-empty string IDs.")
+    return ids
+
+
+def _read_smiles_file(filename, default_origin):
+    """Read a JSON object mapping molecule names to SMILES strings."""
+    path = Path(filename)
+    if not path.is_file():
+        raise FileNotFoundError("Molecule file not found: {}".format(path))
+
+    with path.open(encoding="utf-8") as handle:
+        data = json.load(handle)
+
+    if not isinstance(data, dict):
+        raise ValueError("SMILES input file must contain a JSON object mapping names to SMILES.")
+
+    origin = data.pop("origin", None) or default_origin
+    molecules = []
+    for name, smiles in data.items():
+        if not isinstance(smiles, str) or not smiles.strip():
+            raise ValueError("Expected a non-empty SMILES string for {!r}.".format(name))
+        molecules.append((smiles, name))
+    return molecules, origin
+
+
+def populate_d3_lpad(
+    wf_function,
+    filename=None,
+    file_of_ids=False,
+    ids_list=None,
+    smiles_list=None,
+    required_name_string="",
+    priority=4,
+    public=True,
+    default_origin="Risko",
+    check_if_already_run=False,
+    solvent="acetonitrile",
+    param_tag="gaus_",
+    hf_mol_opt=False,
+    restricted=True,
+    wtune=True,
+    run_nto=False,
+    wf_tag="",
+    data_store="d3tales_direct",
+    software="gaussian",
 ):
-    """
-    Function to initiate a series of D3TaLES workflows for a given set of molecules.
-    """
-    gaussian_file_name = 'gaussian_ur' if not restricted else 'gaussian_noTune' if not use_iop else 'gaussian_hf' if hf_mol_opt else 'gaussian'
-    lpad_file = os.path.join(BASE_DIR.parent, 'config', 'my_launchpad.yaml')
-    param_file = os.path.join(BASE_DIR, 'parameters', param_tag + 'parameter_file.json')
+    """Build and submit d3tales_wf workflows for molecule IDs or SMILES strings."""
+    if ids_list is not None and (smiles_list is not None or file_of_ids):
+        raise ValueError("Choose only one of ids_list, smiles_list, or file_of_ids.")
+    if smiles_list is not None and file_of_ids:
+        raise ValueError("Choose only one of smiles_list or file_of_ids.")
 
-    smiles_dict = {}
-    if filename and os.path.isfile(filename):
-        with open(filename, 'r') as f:
-            smiles_dict = json.load(f)
+    origin = default_origin
+    if ids_list is not None:
+        molecules = [(identifier, None) for identifier in ids_list]
+        use_identifiers = True
+    elif smiles_list is not None:
+        molecules = [(smiles, None) for smiles in smiles_list]
+        use_identifiers = False
+    elif file_of_ids:
+        if filename is None:
+            raise ValueError("filename is required when file_of_ids=True.")
+        molecules = [(identifier, None) for identifier in _read_ids(filename)]
+        use_identifiers = True
+    else:
+        if filename is None:
+            raise ValueError("Provide a molecule filename, ids_list, or smiles_list.")
+        molecules, origin = _read_smiles_file(filename, default_origin)
+        use_identifiers = False
 
-    origin = smiles_dict.pop("origin") if smiles_dict.get("origin") else default_origin
-    paramset = GausParamSet().from_json(param_file)
-    mol_list = ids_list or smiles_list or list(smiles_dict.values())
-    names_dict = {smiles: name for name, smiles in smiles_dict.items()}
+    param_file = BASE_DIR / "parameters" / (param_tag + "parameter_file.json")
+    launchpad_file = BASE_DIR.parent / "config" / "my_launchpad.yaml"
+    if not param_file.is_file():
+        raise FileNotFoundError("Parameter file not found: {}".format(param_file))
+    if not launchpad_file.is_file():
+        raise FileNotFoundError("LaunchPad configuration not found: {}".format(launchpad_file))
 
-    fw_id_list = []
-    kwarg_dict = dict(paramset=paramset, public=public, hf_mol_opt=hf_mol_opt, submit=submit, use_iop=use_iop,
-                      check_if_already_run=check_if_already_run, solvent=solvent, priority=priority,
-                      gaussian_file_name=gaussian_file_name, email=email, username=username, restricted=restricted,
-                      wtune=wtune, run_nto=run_nto, origin_group=origin, wf_tag=wf_tag)
-    for mol in mol_list:
-        if ids_list or file_of_ids:
-            kwarg_dict.update(identifier=mol)
+    paramset = GausParamSet.from_json(str(param_file))
+    launchpad = LaunchPad.from_file(str(launchpad_file))
+
+    if not restricted:
+        gaussian_file_name = "gaussian_ur"
+    elif hf_mol_opt:
+        gaussian_file_name = "gaussian_hf"
+    else:
+        gaussian_file_name = "gaussian"
+
+    common_kwargs = {
+        "paramset": paramset,
+        "public": public,
+        "data_store": data_store,
+        "software": software,
+        "check_if_already_run": check_if_already_run,
+        "priority": priority,
+        "gaussian_file_name": gaussian_file_name,
+        "restricted": restricted,
+        "wtune": wtune,
+        "run_nto": run_nto,
+        "origin_group": origin,
+        "wf_tag": wf_tag,
+        "solvent": solvent,
+        "hf_mol_opt": hf_mol_opt,
+    }
+
+    root_fw_ids = []
+    for molecule, name in molecules:
+        if use_identifiers:
+            molecule_kwargs = {"identifier": molecule}
         else:
-            name = names_dict.get(mol)
-            if required_name_string not in name:
+            if required_name_string and (
+                not name or required_name_string not in name
+            ):
                 continue
-            kwarg_dict.update(smiles=mol, mol_name=name)
-        wf = workflow_function(**kwarg_dict)
-        info = LaunchPad().from_file(lpad_file).add_wf(wf)
-        fw_id = list(info.values())[0]
-        fw_id_list.append(fw_id)
+            molecule_kwargs = {"smiles": molecule}
+            if name:
+                molecule_kwargs["mol_name"] = name
 
-    print("Added {} workflows to the launchpad".format(len(mol_list)))
-    print("FW ID List: ", ''.join(str(fw_id_list).split(' ')))
-    return fw_id_list
+        workflow = wf_function(**{**common_kwargs, **molecule_kwargs})
+        added_fw_ids = launchpad.add_wf(workflow)
+        if not added_fw_ids:
+            raise RuntimeError("FireWorks did not return IDs for the submitted workflow.")
+        root_fw_ids.append(next(iter(added_fw_ids.values())))
+
+    print("Added {} workflows to the launchpad".format(len(root_fw_ids)))
+    print("FW ID List:", root_fw_ids)
+    return root_fw_ids
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description='Launch D3TaLES FireWorks workflow.')
-    parser.add_argument('filename', metavar='filename', type=str, help='filepath for a JSON molecule file',
-                        default=False)
-    parser.add_argument('-p', '--priority', type=int, help='jobs priority', default=2)
-    parser.add_argument('-i', '--id_list', action='store_true', help='denotes that the filename argument is actually a'
-                                                                     'comma seperated list of molecule IDs to submit')
-    parser.add_argument('-i_f', '--id_list_file', action='store_true', help='denotes that the filename argument file'
-                                                                            'contains molecule IDs (not SMILES) to submit')
-    args = parser.parse_args()
+    parser = argparse.ArgumentParser(description="Launch D3TaLES FireWorks workflows.")
+    parser.add_argument("filename", type=str, help="SMILES JSON file or identifier file")
+    parser.add_argument("-p", "--priority", type=int, default=2, help="FireWorks priority")
 
-    KWARGS = dict(
-        workflow_function=molDisc_wf,
-        default_origin="Ganapathysubramanian"
+    input_kind = parser.add_mutually_exclusive_group()
+    input_kind.add_argument(
+        "-i",
+        "--id-list",
+        action="store_true",
+        help="filename is a comma-separated list of molecule IDs",
+    )
+    input_kind.add_argument(
+        "-i_f",
+        "--id-list-file",
+        action="store_true",
+        help="filename contains molecule IDs",
     )
 
+    args = parser.parse_args()
+    cli_options = {
+        "wf_function": solv_energies_wf,  # d3tales_wf solv_energies_wf omega_tune_wf
+        "default_origin": "Risko",
+        "data_store": "d3tales_direct",
+        "check_if_already_run": False,
+        "solvent": "acetonitrile",
+        "param_tag": "gaus_",
+        "hf_mol_opt": False,
+        "restricted": True,
+        "wtune": True,
+        "run_nto": False,
+        # "wf_tag": "",
+        "software": "gaussian",
+    }
+
     if args.id_list:
-        populate_lpad(ids_list=args.filename.split(","), priority=args.priority, **KWARGS)
+        populate_d3_lpad(
+            ids_list=[value.strip() for value in args.filename.split(",") if value.strip()],
+            priority=args.priority,
+            **cli_options,
+        )
     elif args.id_list_file:
-        populate_lpad(filename=args.filename, file_of_ids=True, priority=args.priority, **KWARGS)
+        populate_d3_lpad(
+            filename=args.filename,
+            file_of_ids=True,
+            priority=args.priority,
+            **cli_options,
+        )
     else:
-        populate_lpad(filename=args.filename, priority=args.priority, **KWARGS)
+        populate_d3_lpad(filename=args.filename, priority=args.priority, **cli_options)
